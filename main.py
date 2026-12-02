@@ -4,23 +4,31 @@
 - POST /stream   : token-by-token answer as Server-Sent Events
 - GET  /health   : is Ollama reachable, is the model available
 - GET  /logs     : last requests from the SQLite log
+
+If API_KEY is set, every endpoint except /health requires the X-API-Key header.
 """
 import asyncio
 import json
+import logging
 import os
+import secrets
 import sqlite3
 import time
 from contextlib import asynccontextmanager
 from typing import Optional
 
 import httpx
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Security
 from fastapi.responses import StreamingResponse
+from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, Field
 
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434")
 MODEL = os.getenv("MODEL", "llama3.2")
 DB_PATH = os.getenv("DB_PATH", "logs.db")
+API_KEY = os.getenv("API_KEY", "")  # empty = auth disabled (local development only)
+
+logger = logging.getLogger("uvicorn.error")
 
 
 # ---------- SQLite logging ----------
@@ -66,11 +74,29 @@ def log_request(endpoint: str, prompt: str, response: str,
         con.close()
 
 
+# ---------- Auth ----------
+
+# APIKeyHeader also adds an "Authorize" button to the Swagger UI at /docs.
+api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
+
+
+def require_api_key(key: Optional[str] = Security(api_key_header)) -> None:
+    if not API_KEY:
+        return
+    # compare_digest takes the same time whether the first or last character differs,
+    # so the key cannot be guessed character by character from response times (timing attack).
+    if key is None or not secrets.compare_digest(key.encode(), API_KEY.encode()):
+        raise HTTPException(status_code=401, detail="Invalid or missing API key",
+                            headers={"WWW-Authenticate": "APIKey"})
+
+
 # ---------- App ----------
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    if not API_KEY:
+        logger.warning("API_KEY is not set: authentication is DISABLED. Do not expose this service.")
     # One shared HTTP client for the whole app (connection pooling).
     app.state.client = httpx.AsyncClient(base_url=OLLAMA_URL, timeout=httpx.Timeout(120.0))
     yield
@@ -99,7 +125,7 @@ def build_payload(req: ChatRequest, stream: bool) -> dict:
     }
 
 
-@app.post("/generate")
+@app.post("/generate", dependencies=[Depends(require_api_key)])
 async def generate(req: ChatRequest):
     # async def: the work here is waiting on Ollama over HTTP (I/O), so the event loop stays free.
     start = time.perf_counter()
@@ -118,7 +144,7 @@ async def generate(req: ChatRequest):
     return {"model": MODEL, "response": text, "latency_ms": round(latency, 1), "output_tokens": tokens}
 
 
-@app.post("/stream")
+@app.post("/stream", dependencies=[Depends(require_api_key)])
 async def stream(req: ChatRequest):
     payload = build_payload(req, stream=True)
 
@@ -150,7 +176,7 @@ async def stream(req: ChatRequest):
     return StreamingResponse(events(), media_type="text/event-stream")
 
 
-@app.get("/health")
+@app.get("/health")  # public on purpose: load balancers / Docker healthchecks call it without a key
 async def health():
     try:
         r = await app.state.client.get("/api/tags")
@@ -163,7 +189,7 @@ async def health():
             "model": MODEL, "model_available": available}
 
 
-@app.get("/logs")
+@app.get("/logs", dependencies=[Depends(require_api_key)])
 def logs(limit: int = Query(20, ge=1, le=200)):
     # Plain def: FastAPI runs it in a threadpool, so the blocking sqlite call is fine here.
     con = _connect()

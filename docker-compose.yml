@@ -1,18 +1,19 @@
 services:
   ollama:
     image: ollama/ollama
-    ports:
-      - "11434:11434"
+    # No "ports": Ollama has no authentication, so it is reachable only from the
+    # internal Docker network (the api service calls it at http://ollama:11434).
     volumes:
       - ollama:/root/.ollama
 
   api:
     build: .
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"   # localhost only; put Nginx (TLS) in front to expose it
     environment:
       - OLLAMA_URL=http://ollama:11434
       - MODEL=llama3.2
+      - API_KEY=${API_KEY:?Set API_KEY in .env (see .env.example)}
     volumes:
       - data:/data
     depends_on:

@@ -107,3 +107,28 @@ def test_empty_prompt_is_rejected(make_client):
     client = make_client(ollama_mock())
     r = client.post("/generate", json={"prompt": ""})
     assert r.status_code == 422
+
+
+# ---------- API key auth ----------
+
+@pytest.fixture
+def secured(make_client, monkeypatch):
+    monkeypatch.setattr(main, "API_KEY", "s3cret")
+    return make_client(ollama_mock())
+
+
+@pytest.mark.parametrize("headers", [{}, {"X-API-Key": "wrong"}])
+def test_protected_endpoints_reject_missing_or_wrong_key(secured, headers):
+    assert secured.post("/generate", json={"prompt": "Hi"}, headers=headers).status_code == 401
+    assert secured.post("/stream", json={"prompt": "Hi"}, headers=headers).status_code == 401
+    assert secured.get("/logs", headers=headers).status_code == 401
+
+
+def test_correct_key_is_accepted(secured):
+    r = secured.post("/generate", json={"prompt": "Hi"}, headers={"X-API-Key": "s3cret"})
+    assert r.status_code == 200
+    assert secured.get("/logs", headers={"X-API-Key": "s3cret"}).status_code == 200
+
+
+def test_health_stays_public(secured):
+    assert secured.get("/health").status_code == 200

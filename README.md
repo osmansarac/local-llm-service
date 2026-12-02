@@ -1,6 +1,6 @@
 # Local LLM Service
 
-A small, production-style API for running an open-source LLM locally: **Ollama** serves the model, **FastAPI** adds a clean API with streaming, and every request is logged to **SQLite**.
+A small, production-style API for running an open-weight LLM locally: **Ollama** serves the model, **FastAPI** adds a clean API with streaming, and every request is logged to **SQLite**.
 
 ```
 client ──► FastAPI (Uvicorn) ──► Ollama ──► local model (e.g. Llama 3.2)
@@ -9,7 +9,7 @@ client ──► FastAPI (Uvicorn) ──► Ollama ──► local model (e.g. 
 ```
 
 ## Why
-Running models locally keeps data on your own machines (privacy, KVKK/GDPR), avoids per-token API costs and works offline.
+Running open-weight models locally keeps data on your own machines (privacy, KVKK/GDPR), avoids per-token API costs and works offline.
 
 ## Quickstart
 
@@ -26,6 +26,7 @@ uvicorn main:app --reload
 
 **Option 2: Docker Compose**
 ```bash
+cp .env.example .env    # then set API_KEY to a long random value
 docker compose up -d --build
 docker compose exec ollama ollama pull llama3.2
 ```
@@ -43,13 +44,19 @@ Interactive docs: http://localhost:8000/docs
 
 ```bash
 curl -X POST localhost:8000/generate -H "Content-Type: application/json" \
-     -d '{"prompt": "Explain KV cache in one sentence."}'
+     -H "X-API-Key: $API_KEY" -d '{"prompt": "Explain KV cache in one sentence."}'
 
 curl -N -X POST localhost:8000/stream -H "Content-Type: application/json" \
-     -d '{"prompt": "Write a haiku about GPUs.", "temperature": 0.9}'
+     -H "X-API-Key: $API_KEY" -d '{"prompt": "Write a haiku about GPUs.", "temperature": 0.9}'
 ```
 
-Configuration via environment variables: `OLLAMA_URL` (default `http://localhost:11434`), `MODEL` (default `llama3.2`), `DB_PATH` (default `logs.db`).
+Configuration via environment variables: `OLLAMA_URL` (default `http://localhost:11434`), `MODEL` (default `llama3.2`), `DB_PATH` (default `logs.db`), `API_KEY` (default empty = auth disabled).
+
+## Security
+- **API key:** when `API_KEY` is set, `/generate`, `/stream` and `/logs` require an `X-API-Key` header (compared with `secrets.compare_digest` to avoid timing attacks). `/health` stays public for health checks. Without `API_KEY` the service logs a warning and runs open, which is meant for local development only; Docker Compose refuses to start without it.
+- **Network exposure:** Uvicorn binds to `127.0.0.1` by default. In Docker Compose the API is published on `127.0.0.1` only and Ollama's port is not published at all, because Ollama has no authentication of its own.
+- **Data:** `/logs` stores prompts, which may contain personal data (KVKK/GDPR); the database file is git-ignored.
+- **Before exposing it publicly:** Nginx in front for TLS and rate limiting (see roadmap).
 
 ## Tests
 ```bash
@@ -69,3 +76,6 @@ Ollama is mocked at the HTTP layer (`httpx.MockTransport`), so tests need no run
 - [ ] Nginx reverse proxy (TLS, rate limiting, streaming-friendly buffering)
 - [ ] Function calling: let the model query the SQLite log as a tool
 - [ ] Quantization benchmark: speed, memory and quality across 4-bit / 8-bit / FP16
+
+## Model license
+Llama 3.2 is an **open-weight** model under the Llama 3.2 Community License (free, commercial use allowed, with conditions such as the acceptable use policy and "Built with Llama" attribution); it is not OSI open source. For an Apache-2.0 model, run with `MODEL=mistral`.
